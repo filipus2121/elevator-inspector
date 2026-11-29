@@ -117,6 +117,25 @@
         <p class="small">В сервисном режиме станция не отвечает на вызовы: кабина движется только с этой панели на ревизионной скорости.</p>
       </section>
 
+      <section class="card" id="panelLoad">
+        <h3>👥 Пассажиры и нагрузка</h3>
+        <div class="loadbar"><div id="loadFill"></div></div>
+        <p id="loadText" class="small">Нагрузка: 0 кг / 1000 кг · пассажиров: 0</p>
+        <div class="row">
+          <label class="small">Этаж назначения
+            <select id="paxDest"></select>
+          </label>
+        </div>
+        <div class="row">
+          <button id="btnBoardPax">＋ Пассажир 75 кг</button>
+          <button id="btnBoardCargo">＋ Груз 300 кг</button>
+        </div>
+        <div class="row">
+          <button id="btnObstruction" class="toggle">Препятствие в дверях: НЕТ</button>
+        </div>
+        <p class="small">Посадка — только при открытых дверях. Перегруз (больше 1000 кг) не даст дверям закрыться и кабине поехать. Препятствие в проёме вызывает реверс дверей.</p>
+      </section>
+
       <section class="card" id="panelPit">
         <h3>Приямок</h3>
         <div class="row">
@@ -136,6 +155,12 @@
           <div><dt>Цепь безопасности</dt><dd id="mSafety">цела</dd></div>
           <div><dt>Пуски / пробег</dt><dd id="mStarts">0 · 0 м</dd></div>
           <div><dt>Аварийных стопов</dt><dd id="mFaults">0</dd></div>
+          <div><dt>Нагрузка</dt><dd id="mLoad">0 кг</dd></div>
+          <div><dt>Пассажиры</dt><dd id="mPax">0 в кабине · 0 довезено</dd></div>
+          <div><dt>Реверсы дверей</dt><dd id="mReversals">0</dd></div>
+          <div><dt>Двери: откр / закр</dt><dd id="mDoorTime">—</dd></div>
+          <div><dt>Выравнивание (посл.)</dt><dd id="mLeveling">—</dd></div>
+          <div><dt>Перегрузов</dt><dd id="mOverloads">0</dd></div>
         </dl>
       </section>
 

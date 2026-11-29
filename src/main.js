@@ -186,6 +186,23 @@ $("cabServiceToggle").onclick = () => { sim.setCabinetService(!sim.cabinetServic
 holdButton($("cabUp"), (v) => { sim.cabinetUpHeld = v; });
 holdButton($("cabDown"), (v) => { sim.cabinetDownHeld = v; });
 $("pitStopToggle").onclick = () => { sim.setPitStop(!sim.pitStop); contactor(); };
+// Пассажиры и нагрузка (v0.3)
+const paxDestSel = $("paxDest");
+for (let f = sim.minFloor; f <= sim.maxFloor; f++) {
+  const o = document.createElement("option");
+  o.value = f; o.textContent = f;
+  paxDestSel.appendChild(o);
+}
+paxDestSel.value = sim.maxFloor;
+$("btnBoardPax").onclick = () => {
+  const dest = Number(paxDestSel.value);
+  if (sim.boardPassenger(CFG.averagePassengerKg ?? 75, dest)) { beep(); ach.paxBoarded = true; }
+};
+$("btnBoardCargo").onclick = () => {
+  const dest = Number(paxDestSel.value);
+  if (sim.boardPassenger(300, dest)) { beep(); ach.paxBoarded = true; }
+};
+$("btnObstruction").onclick = () => { sim.setDoorObstruction(!sim.doorObstruction); contactor(); };
 $("btnMute").onclick = () => { muted = !muted; $("btnMute").textContent = muted ? "🔇 Тихо" : "🔊 Звук"; };
 $("btnReset").onclick = () => location.reload();
 $("cfgLine").textContent =
@@ -212,9 +229,9 @@ function tickNeighbours(dt) {
     if (neighbor.stage === "wait" && at === neighbor.from) {
       neighbor.stage = "ride";
       sim.log(`Сосед зашёл на этаже ${neighbor.from} и нажал ${neighbor.to}.`);
-      sim.registerCarCall(neighbor.to);
+      sim.boardPassenger(CFG.averagePassengerKg ?? 75, neighbor.to);
     } else if (neighbor.stage === "ride" && at === neighbor.to) {
-      sim.log(`Сосед вышел на этаже ${neighbor.to}.`);
+      // высадка происходит автоматически при полном открытии дверей
       neighbor = null; neighborTimer = 8 + Math.random() * 16;
     }
   }
@@ -519,6 +536,15 @@ function drawCabin() {
     label("на ключе", 757, 492, 8, "#39424b");
   }
   vGrad(0, 523, 960, 97, "#575349", "#33302b"); // пол кабины
+  // пассажиры в кабине (силуэты) — видно, кто внутри
+  const nPax = Math.min(sim.passengers.length, 8);
+  for (let i = 0; i < nPax; i++) {
+    const px = 120 + i * 52, py = 523;
+    ctx.fillStyle = sim.powerOn ? "#4a5560" : "#2e3338";
+    ctx.beginPath(); ctx.arc(px, py - 118, 13, 0, Math.PI * 2); ctx.fill(); // голова
+    ctx.fillRect(px - 15, py - 104, 30, 82); // торс
+  }
+  if (nPax > 0) label(`${sim.passengers.length} чел. · ${sim.loadKg} кг`, 480, 545, 12, sim.overload ? "#ff8a8a" : "#d7dee5", "center", true);
   ctx.restore();
   if (!sim.powerOn) { R(0, 0, 960, 620, "rgba(0,0,0,.42)"); label("аварийное освещение", 480, 40, 13, "#ffd489"); }
 }
@@ -661,6 +687,9 @@ const tasksDef = [
   ["roofDriveDone", "Проехать на крыше в ревизии один этаж"],
   ["pit", "Спуститься в приямок (1-й этаж, треугольник, кабина выше)"],
   ["buildingRoof", "Подняться по лестнице на 12-й этаж и выйти на крышу здания"],
+  ["paxCarried", "Посадить пассажира и довезти до его этажа"],
+  ["overloaded", "Довести кабину до перегруза (больше 1000 кг)"],
+  ["doorReversed", "Вызвать реверс дверей препятствием в проёме"],
 ];
 let lastTaskSig = "", lastLogCount = -1, seenEvents = 0;
 
@@ -729,6 +758,21 @@ function updateUI() {
   $("panelRoof").style.display = location === "roof" ? "" : "none";
   $("panelCabinet").style.display = location === "cabinet" ? "" : "none";
   $("panelPit").style.display = location === "pit" ? "" : "none";
+  // Нагрузка доступна там, где можно сесть/выйти: площадка и кабина
+  $("panelLoad").style.display = (servedLanding || location === "cabin") ? "" : "none";
+  const loadPct = Math.min(100, (sim.loadKg / (CFG.ratedLoadKg ?? 1000)) * 100);
+  const loadFill = $("loadFill");
+  loadFill.style.width = `${loadPct}%`;
+  loadFill.classList.toggle("over", sim.overload);
+  $("loadText").textContent =
+    `Нагрузка: ${sim.loadKg} кг / ${CFG.ratedLoadKg} кг · пассажиров: ${sim.passengers.length}` +
+    (sim.overload ? " · ⚠ ПЕРЕГРУЗ — двери не закроются!" : "");
+  $("loadText").style.color = sim.overload ? "#ff8a8a" : "";
+  const canBoard = sim.stopped && sim.doorZoneFloor() !== null && sim.door > 0.5;
+  $("btnBoardPax").disabled = !canBoard;
+  $("btnBoardCargo").disabled = !canBoard;
+  $("btnObstruction").textContent = `Препятствие в дверях: ${sim.doorObstruction ? "ЕСТЬ" : "НЕТ"}`;
+  $("btnObstruction").classList.toggle("on", sim.doorObstruction);
   $("hallUp").disabled = playerFloor === sim.maxFloor;
   $("hallDown").disabled = playerFloor === sim.minFloor;
   $("hallUp").classList.toggle("lit", sim.hallCalls.has(`${playerFloor}:up`));
@@ -789,6 +833,7 @@ function updateUI() {
       `этаж: ${sim.displayFloor()}   режим: ${sim.levelingFloor !== null ? "ВЫРАВНИВАНИЕ" : mode === "normal" ? "НОРМАЛЬНАЯ" : "РЕВИЗИЯ/СЕРВИС"}\n` +
       `скорость: ${sim.carVelMps.toFixed(2)} м/с   двери: ${doorWord()}\n` +
       `цепь без.: ${reasons.length ? "РАЗОМКНУТА — " + reasons.join("; ") : "OK"}\n` +
+      `нагрузка: ${sim.loadKg} кг${sim.overload ? "  ⚠ ПЕРЕГРУЗ" : ""}   реверсы дверей: ${sim.doorReversals}\n` +
       `задание: ${sim.levelingFloor !== null ? `выравнивание ${sim.levelingFloor}, ${sim.levelingRemainingS.toFixed(1)} с` : sim.targetFloor ?? "—"}   вызовы: ${sim.hallCalls.size}  приказы: ${sim.carCalls.size}\n` +
       `сервис-панель кабины: ${serviceSwitchState.length ? serviceSwitchState.join(", ") : "все переключатели выкл"}`
     : "[ дисплей LCM3 погашен — нет питания ]";
@@ -808,9 +853,22 @@ function updateUI() {
   $("mSafety").textContent = reasons.length ? reasons.join("; ") : "цела";
   $("mStarts").textContent = `${sim.starts} · ${sim.distanceM >= 1000 ? (sim.distanceM / 1000).toFixed(2) + " км" : Math.round(sim.distanceM) + " м"}`;
   $("mFaults").textContent = String(sim.emergencyStops);
+  $("mLoad").textContent = `${sim.loadKg} кг${sim.overload ? " ⚠" : ""}`;
+  $("mPax").textContent = `${sim.passengers.length} в кабине · ${sim.passengersCarried} довезено`;
+  $("mReversals").textContent = String(sim.doorReversals);
+  $("mDoorTime").textContent =
+    `${sim.lastDoorOpenS !== null ? sim.lastDoorOpenS.toFixed(1) + " с" : "—"} / ${sim.lastDoorCloseS !== null ? sim.lastDoorCloseS.toFixed(1) + " с" : "—"}`;
+  $("mLeveling").textContent = sim.lastLevelingS !== null ? `${sim.lastLevelingS.toFixed(0)} с` : "—";
+  $("mOverloads").textContent = String(sim.overloadEvents);
 
   // задания
-  const state = { ...ach, roofDriveDone: ach.roofDrive >= CFG.floorHeightM };
+  const state = {
+    ...ach,
+    roofDriveDone: ach.roofDrive >= CFG.floorHeightM,
+    paxCarried: sim.passengersCarried > 0,
+    overloaded: sim.overloadEvents > 0,
+    doorReversed: sim.doorReversals > 0,
+  };
   const sig = tasksDef.map(([k]) => (state[k] ? "1" : "0")).join("");
   if (sig !== lastTaskSig) {
     lastTaskSig = sig;
@@ -837,7 +895,12 @@ function updateUI() {
       if (location === "cabin" || location === "roof") shakeImpulse = Math.max(shakeImpulse, 1.35);
     }
   }
+  // Сигнал перегруза: короткие бипы, пока двери открыты и вес не снят
+  if (sim.overload && sim.door > 0.5 && (location === "cabin" || location === "landing")) {
+    if (sim.time - lastOverloadBeep > 1.1) { lastOverloadBeep = sim.time; tone(740, 0.09, 0.04); }
+  }
 }
+let lastOverloadBeep = -10;
 
 function doorWord() {
   return { closed: "закрыты", opening: `открываются ${Math.round(sim.door * 100)}%`,
@@ -861,6 +924,7 @@ function landingDesc() {
   return "Обычная площадка. Вызывной пост справа, отверстие под треугольный ключ — на правой створке ДШ.";
 }
 function cabinDesc() {
+  if (sim.overload) return `⚠ ПЕРЕГРУЗ: в кабине ${sim.loadKg} кг при номинале ${CFG.ratedLoadKg} кг. Двери не закроются, пока не выйдет лишний вес.`;
   if (sim.levelingFloor !== null) return `Почти приехали на ${sim.levelingFloor}-й: после громкого стука кабина ещё ${sim.levelingRemainingS.toFixed(1)} с медленно выравнивается. Голосовых объявлений не будет — у этого лифта их нет.`;
   if (!sim.stopped) return `Едем. Скорость ${Math.abs(sim.carVelMps).toFixed(2)} м/с — следи за анимированной стрелкой табло и звуком проходящих этажей.`;
   if (sim.door > 0.7) return `Стоим с открытыми дверьми на этаже ${sim.displayFloor()}.`;
@@ -880,6 +944,7 @@ function roofHint() {
   return `Ревизия активна: удерживай ВВЕРХ или ВНИЗ — кабина идёт на ${CFG.inspectionSpeedMps} м/с. Отпустил — встала.`;
 }
 function landingHint() {
+  if (sim.overload) return "⚠ Кабина перегружена: двери не закроются и кабина не поедет, пока не выйдет лишний вес. Станция честно сигналит перегруз.";
   if (!sim.powerOn) return "Питания у станции нет — вызовы не регистрируются. Питание включается из шкафа управления.";
   if (sim.specialLoadMode) return "В кабине включена «Специальная загрузка»: LCM3 вызовы с этажей не принимает, кабина работает только по приказам.";
   if (sim.attendantMode) return "В кабине включён режим «Лифтёр»: вызов загорится и зарегистрируется, но кабина поедет только когда лифтёр задаст этаж на панели приказа.";
