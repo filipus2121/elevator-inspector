@@ -27,7 +27,8 @@ export const ELEVATOR = {
 
   // ---- Кабина / привод [ВЛАДЕЛЕЦ] ----
   ratedLoadKg: 1000,
-  ratedPersons: null,     // владелец не указал; для 1000 кг обычно 13 чел.
+  ratedPersons: 13,       // [ЗАГЛУШКА] владелец не указал; для 1000 кг обычно 13 чел.
+  averagePassengerKg: 75, // [ЗАГЛУШКА] средний вес пассажира для спавна соседей
   ratedSpeedMps: 1.0,
   voiceAnnouncements: false, // голосовых объявлений нет
   cabinHeightM: 2.25,     // [ЗАГЛУШКА] пол -> крыша кабины
@@ -44,6 +45,8 @@ export const ELEVATOR = {
   emergencyDecelMps2: 3.0,
   inspectionSpeedMps: 0.30,
   rescueSpeedMps: 0.30,
+  // Нагрузка чуть снижает разгон (привод компенсирует, но не полностью).
+  loadAccelerationFactor: 0.25, // [ЗАГЛУШКА] снижение разгона на полной нагрузке, доля
 
   // ---- Двери ----
   doorOpenTimeS: 1.8,         // [ЗАГЛУШКА] владелец ещё не замерял

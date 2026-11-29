@@ -123,4 +123,67 @@ function runUntil(sim, predicate, maxSeconds = 30) {
   console.log("✓ сервисная панель: все пять переключателей работают");
 }
 
+// 7) Пассажиры и перегруз: посадка, высадка, блок дверей и пуска
+{
+  const sim = new ElevatorSim(ELEVATOR);
+  sim.registerCarCall(3);
+  assert.ok(runUntil(sim, () => sim.door > 0.9), "кабина должна прибыть на 3-й этаж");
+  assert.ok(sim.boardPassenger(75, 6), "пассажир садится при открытых дверях");
+  assert.equal(sim.loadKg, 75);
+  assert.ok(sim.passengersCarried === 0);
+  // перегруз: грузим до предела
+  for (let i = 0; i < 4; i++) sim.boardPassenger(300, 6);
+  assert.equal(sim.loadKg, 75 + 1200);
+  assert.ok(sim.overload, "больше 1000 кг — перегруз");
+  assert.ok(sim.overloadEvents >= 1, "перегруз записан в паспорт");
+  assert.equal(sim.doorCloseCommand(), false, "при перегрузе двери не закроются");
+  run(sim, ELEVATOR.doorDwellTimeS + 3);
+  assert.ok(sim.door > 0.9, "при перегрузе двери стоят открытыми");
+  assert.ok(sim.carPosM === sim.floorPosM(3), "перегруженная кабина не едет");
+  // снимаем перегруз: высаживаем на 6-м
+  sim.passengers = sim.passengers.filter(p => p.destFloor !== 6);
+  sim.loadKg = 0;
+  sim._updateOverload();
+  assert.ok(!sim.overload, "перегруз снят");
+  assert.ok(sim.doorCloseCommand(), "после снятия перегруза двери закрываются");
+  assert.ok(runUntil(sim, () => sim.doorState === "closed", 10), "двери закрылись");
+  assert.ok(sim.lastDoorCloseS !== null && sim.lastDoorCloseS > 0, "замер времени закрытия записан");
+  assert.ok(sim.lastDoorOpenS !== null && sim.lastDoorOpenS > 0, "замер времени открытия записан");
+  console.log("✓ пассажиры и перегруз: посадка, блок дверей/пуска, снятие перегруза");
+}
+
+// 8) Высадка по этажу, реверс дверей по препятствию, разгон с нагрузкой
+{
+  const sim = new ElevatorSim(ELEVATOR);
+  sim.registerCarCall(4);
+  assert.ok(runUntil(sim, () => sim.door > 0.9), "прибытие на 4-й");
+  sim.boardPassenger(80, 7);
+  sim.boardPassenger(80, 7);
+  assert.ok(sim.doorCloseCommand());
+  assert.ok(runUntil(sim, () => sim.passengersCarried === 2, 40), "прибытие на 7-й и высадка");
+  assert.equal(sim.passengersCarried, 2, "двое пассажиров довезены");
+  assert.equal(sim.loadKg, 0, "на 7-м все вышли");
+
+  // реверс: препятствие во время закрытия
+  const sim2 = new ElevatorSim(ELEVATOR);
+  sim2.registerCarCall(2);
+  assert.ok(runUntil(sim2, () => sim2.door > 0.9), "прибытие на 2-й");
+  sim2.doorCloseCommand();
+  run(sim2, 0.5);
+  assert.ok(sim2.doorState === "closing", "двери закрываются");
+  sim2.setDoorObstruction(true);
+  assert.ok(runUntil(sim2, () => sim2.doorState === "opening", 3), "препятствие даёт реверс");
+  assert.ok(sim2.doorReversals >= 1, "реверс записан в паспорт");
+  sim2.setDoorObstruction(false);
+  assert.ok(runUntil(sim2, () => sim2.doorState === "closed", 15), "после уборки препятствия двери закрылись");
+
+  // нагрузка снижает разгон
+  const sim3 = new ElevatorSim(ELEVATOR);
+  const aEmpty = sim3.effectiveAcceleration();
+  sim3.loadKg = ELEVATOR.ratedLoadKg;
+  const aFull = sim3.effectiveAcceleration();
+  assert.ok(aFull < aEmpty, "полная кабина разгоняется мягче пустой");
+  console.log("✓ высадка, реверс дверей по препятствию, влияние нагрузки на разгон");
+}
+
 console.log("\nВсе тесты модели лифта пройдены.");

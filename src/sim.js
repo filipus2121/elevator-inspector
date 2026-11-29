@@ -67,6 +67,26 @@ export class ElevatorSim {
     this.distanceM = 0;
     this.emergencyStops = 0;
 
+    // --- Нагрузка и пассажиры (v0.3)
+    this.loadKg = 0;            // текущий вес в кабине, кг
+    this.passengers = [];       // {id, weightKg, destFloor}
+    this._paxSeq = 0;
+    this.overload = false;      // перегруз: двери не закроются, кабина не поедет
+    this.maxLoadKg = 0;
+
+    // --- Дверной реверс по препятствию (фотоэлемент/кромка)
+    this.doorObstruction = false; // препятствие в проёме (ставит интерфейс)
+    this.doorReversals = 0;
+
+    // --- Замеры инспектора (паспорт лифта)
+    this.lastDoorOpenS = null;    // время полного открытия дверей, с
+    this.lastDoorCloseS = null;   // время полного закрытия дверей, с
+    this.lastLevelingS = null;    // длительность последнего выравнивания, с
+    this.passengersCarried = 0;   // сколько пассажиров довезено до этажа
+    this.overloadEvents = 0;      // сколько раз был перегруз
+    this._doorCycleStartS = null; // начало текущего цикла дверей (для замеров)
+    this._doorCyclePhase = null;  // "opening" | "closing"
+
     this.events = [];
     this._lowLimitLogged = false;
     this._highLimitLogged = false;
@@ -119,7 +139,14 @@ export class ElevatorSim {
   get safetyOk() { return this.safetyReasons().length === 0; }
   get doorsFullyClosed() { return this.door <= 0.001 && this.doorState === "closed"; }
   canRunNormal() {
-    return this.powerOn && this.effectiveMode() === "normal" && this.safetyOk && this.doorsFullyClosed;
+    // Перегруженная кабина не поедет: станция запрещает пуск до снятия веса.
+    return this.powerOn && this.effectiveMode() === "normal" && this.safetyOk && this.doorsFullyClosed && !this.overload;
+  }
+  /** Разгон с учётом нагрузки: чем тяжелее кабина, тем мягче разгон. */
+  effectiveAcceleration() {
+    const f = this.cfg.loadAccelerationFactor ?? 0;
+    const k = clamp(this.loadKg / ((this.cfg.ratedLoadKg ?? 1000) * 1.5), 0, 1);
+    return this.cfg.accelerationMps2 * (1 - f * k);
   }
   canRunInspection() {
     return this.powerOn && this.effectiveMode() === "inspection" && !this.roofStop && !this.pitStop;
@@ -172,6 +199,51 @@ export class ElevatorSim {
     this.hallCalls.delete(`${floor}:down`);
   }
 
+  // ---------- Пассажиры и нагрузка (v0.3) ----------
+  /** Посадить пассажира/груз: только при открытых дверях на этаже. */
+  boardPassenger(weightKg = this.cfg.averagePassengerKg ?? 75, destFloor = null) {
+    const f = this.doorZoneFloor();
+    if (f === null || this.door <= 0.5 || !this.stopped) return false;
+    if (!Number.isFinite(weightKg) || weightKg <= 0) return false;
+    if (destFloor !== null && (!this.validFloor(destFloor) || destFloor === f)) return false;
+    const p = { id: ++this._paxSeq, weightKg, destFloor };
+    this.passengers.push(p);
+    this.loadKg += weightKg;
+    this.maxLoadKg = Math.max(this.maxLoadKg, this.loadKg);
+    this._updateOverload();
+    this.log(`В кабину зашло ${weightKg} кг${destFloor !== null ? `, приказ: этаж ${destFloor}` : ""}. Нагрузка: ${this.loadKg} кг.`);
+    if (destFloor !== null) this.registerCarCall(destFloor);
+    return true;
+  }
+  /** Высадка всех, чей этаж назначения открыт. Вызывается при полном открытии дверей. */
+  alightPassengers(floor) {
+    const leaving = this.passengers.filter(p => p.destFloor === floor);
+    if (leaving.length === 0) return 0;
+    this.passengers = this.passengers.filter(p => p.destFloor !== floor);
+    const kg = leaving.reduce((s, p) => s + p.weightKg, 0);
+    this.loadKg = Math.max(0, this.loadKg - kg);
+    this.passengersCarried += leaving.length;
+    this.log(`Вышло пассажиров: ${leaving.length} (${kg} кг). Нагрузка: ${this.loadKg} кг.`);
+    this._updateOverload();
+    return leaving.length;
+  }
+  _updateOverload() {
+    const was = this.overload;
+    this.overload = this.loadKg > (this.cfg.ratedLoadKg ?? 1000);
+    if (this.overload && !was) {
+      this.overloadEvents++;
+      this.log(`⚠ ПЕРЕГРУЗ: в кабине ${this.loadKg} кг при номинале ${this.cfg.ratedLoadKg} кг. Двери не закроются, кабина не поедет, пока не выйдет лишний вес.`, "alarm");
+    } else if (!this.overload && was) {
+      this.log(`Перегруз снят: нагрузка ${this.loadKg} кг — в пределах номинала.`);
+    }
+  }
+  /** Препятствие в проёме дверей (фотоэлемент/кромка). Ставит интерфейс. */
+  setDoorObstruction(on) {
+    if (this.doorObstruction === on) return;
+    this.doorObstruction = on;
+    this.log(on ? "Препятствие в проёме дверей: фотоэлемент/кромка перекрыты." : "Проём дверей свободен: препятствие убрано.");
+  }
+
   // ---------- Двери кабины ----------
   doorOpenCommand(manual = false) {
     if (!this.stopped || this.doorZoneFloor() === null) return false;
@@ -184,15 +256,22 @@ export class ElevatorSim {
     this.doorState = "opening";
     this.doorManualMotion = manual;
     this.doorManualHold = manual;
-    if (wasClosed) this.log(`Этаж ${this.doorZoneFloor()}. Двери открываются.`, manual ? "info" : "ding");
+    if (wasClosed) {
+      this._doorCycleStartS = this.time;
+      this._doorCyclePhase = "opening";
+      this.log(`Этаж ${this.doorZoneFloor()}. Двери открываются.`, manual ? "info" : "ding");
+    }
     return true;
   }
   doorCloseCommand(manual = false) {
     if (this.doorState !== "open" && this.doorState !== "opening") return false;
     if (!manual && !this.powerOn) return false;
+    if (this.overload) return false; // перегруз: станция не даст дверям закрыться
     this.doorState = "closing";
     this.doorManualMotion = manual;
     this.doorManualHold = false;
+    this._doorCycleStartS = this.time;
+    this._doorCyclePhase = "closing";
     this.log("Двери закрываются.");
     return true;
   }
@@ -332,7 +411,7 @@ export class ElevatorSim {
     if (this.levelingFloor !== null) { this._tickLeveling(dt); return; }
     if (this.targetFloor === null && this.stopped) this._chooseNextTarget();
     if (this.targetFloor !== null) this._moveTowardTarget(dt);
-    else this._brake(dt, this.cfg.accelerationMps2);
+    else this._brake(dt, this.effectiveAcceleration());
   }
 
   _chooseNextTarget() {
@@ -370,7 +449,7 @@ export class ElevatorSim {
     const targetPos = useTopLeveling ? finalPos - levelingOffset : finalPos;
     const dist = targetPos - this.carPosM;
     const vmax = this.targetIsRescue ? this.cfg.rescueSpeedMps : this.cfg.ratedSpeedMps;
-    const a = this.cfg.accelerationMps2;
+    const a = this.effectiveAcceleration();
     let allowed = Math.min(vmax, Math.sqrt(2 * a * Math.abs(dist)));
     if (Math.abs(dist) > 0.004) allowed = Math.max(allowed, 0.07);
     const desired = Math.sign(dist) * allowed;
@@ -417,6 +496,7 @@ export class ElevatorSim {
       this.carPosM = finalPos;
       this.carVelMps = 0;
       this.levelingFloor = null;
+      this.lastLevelingS = this.levelingDurationS;
       this.log(`Выравнивание на ${floor}-м завершено: заняло ${this.levelingDurationS.toFixed(0)} с, теперь точно ±0 мм.`);
       this.clearFloorRequests(floor);
       this.doorOpenCommand();
@@ -462,15 +542,39 @@ export class ElevatorSim {
     const powered = this.powerOn || this.doorManualMotion;
     if (this.doorState === "opening" && powered) {
       this.door = clamp(this.door + dt / this.cfg.doorOpenTimeS, 0, 1);
-      if (this.door >= 1) { this.doorState = "open"; this.doorTimerS = this.effectiveDoorDwellS(); }
+      if (this.door >= 1) {
+        this.doorState = "open";
+        this.doorTimerS = this.effectiveDoorDwellS();
+        if (this._doorCyclePhase === "opening" && this._doorCycleStartS !== null)
+          this.lastDoorOpenS = this.time - this._doorCycleStartS;
+        this._doorCyclePhase = null;
+        const f = this.doorZoneFloor();
+        if (f !== null) this.alightPassengers(f); // пассажиры выходят при полном открытии
+      }
     } else if (this.doorState === "open") {
-      if (!this.doorManualHold && this.powerOn && !this.doorHoldMode && !this.attendantMode) {
+      // Перегруз держит двери открытыми, пока не снимут вес.
+      if (!this.doorManualHold && this.powerOn && !this.doorHoldMode && !this.attendantMode && !this.overload) {
         this.doorTimerS -= dt;
         if (this.doorTimerS <= 0) this.doorCloseCommand();
       }
     } else if (this.doorState === "closing" && powered) {
-      this.door = clamp(this.door - dt / this.cfg.doorCloseTimeS, 0, 1);
-      if (this.door <= 0) { this.doorState = "closed"; this.doorManualMotion = false; }
+      // Препятствие в проёме: фотоэлемент/кромка дают реверс — двери идут обратно.
+      if (this.doorObstruction && this.door <= 0.95) {
+        this.doorState = "opening";
+        this.doorReversals++;
+        this._doorCycleStartS = this.time;
+        this._doorCyclePhase = "opening";
+        this.log("↩ Реверс дверей: препятствие в проёме, двери идут обратно.", "warn");
+      } else {
+        this.door = clamp(this.door - dt / this.cfg.doorCloseTimeS, 0, 1);
+        if (this.door <= 0) {
+          this.doorState = "closed";
+          this.doorManualMotion = false;
+          if (this._doorCyclePhase === "closing" && this._doorCycleStartS !== null)
+            this.lastDoorCloseS = this.time - this._doorCycleStartS;
+          this._doorCyclePhase = null;
+        }
+      }
     }
   }
 

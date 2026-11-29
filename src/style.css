@@ -77,6 +77,12 @@ button.alarm-yellow:hover:not(:disabled){background:#dec13b}
   height:190px;overflow-y:auto;font:13px/1.65 ui-monospace,Consolas,monospace}
 .log .t{color:#728696}
 .log .warn{color:var(--warn)} .log .alarm{color:var(--bad);font-weight:700}
+.loadbar{height:14px;background:#11161a;border:1px solid var(--line);border-radius:999px;overflow:hidden;margin-bottom:6px}
+.loadbar>div{height:100%;width:0;background:linear-gradient(90deg,#42c77a,#ffb02e);transition:width .25s}
+.loadbar>div.over{background:linear-gradient(90deg,#ffb02e,#ff5c5c)}
+#panelLoad select{background:#11161a;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:6px 8px;font-size:14px}
+#panelLoad .row{margin-top:7px}
+#panelLoad .row label{display:flex;gap:8px;align-items:center}
 @media (max-width:980px){
   .layout{grid-template-columns:1fr}
   .cop{grid-template-columns:repeat(5,1fr)}
