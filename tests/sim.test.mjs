@@ -186,4 +186,70 @@ function runUntil(sim, predicate, maxSeconds = 30) {
   console.log("✓ высадка, реверс дверей по препятствию, влияние нагрузки на разгон");
 }
 
+// 9) Обрыв каната: ОС срабатывает, ловители останавливают кабину, сброс и ремонт
+{
+  const sim = new ElevatorSim(ELEVATOR);
+  sim.registerCarCall(8);
+  run(sim, 3); // на ходу вверх
+  assert.ok(Math.abs(sim.carVelMps) > 0.3, "кабина на скорости");
+  sim.simulateRopeBreak();
+  assert.ok(sim.ropeBroken && sim.ropeBreaks === 1, "канат оборван");
+  assert.ok(sim.faults.some(f => f.code === "КАН"), "ошибка обрыва записана в журнал");
+  assert.ok(runUntil(sim, () => sim.catchersEngaged, 5), "ОС должен сработать и ловители сесть");
+  assert.ok(sim.governorTripped && sim.governorTrips === 1, "ОС сработал один раз");
+  assert.ok(runUntil(sim, () => sim.stopped, 5), "ловители останавливают кабину");
+  assert.ok(!sim.crashed, "с работающими ловителями падения на буфер нет");
+  assert.ok(!sim.canRunNormal(), "с оборванным канатом кабина не поедет");
+  assert.ok(sim.resetCatchers(), "ловители снимаются в приямке");
+  assert.ok(!sim.catchersEngaged && !sim.governorTripped, "ловители сняты, ОС взведён");
+  assert.ok(sim.repairRope(), "канат заменён");
+  assert.ok(!sim.ropeBroken && sim.carPosM === 0, "после ремонта кабина на 1-м этаже");
+  sim.registerCarCall(4);
+  assert.ok(runUntil(sim, () => sim.door > 0.9, 30), "после ремонта лифт снова едет");
+  sim.clearFaults();
+  assert.equal(sim.faults.length, 0, "журнал ошибок сброшен");
+  assert.ok(sim.faultCount > 0, "счётчик ошибок сохранён");
+  console.log("✓ обрыв каната: ОС → ловители → сброс → ремонт → снова в строю");
+}
+
+// 10) ОС отключён лабораторией: кабина падает на буфер
+{
+  const sim = new ElevatorSim(ELEVATOR);
+  sim.setGovernorDisabled(true);
+  sim.registerCarCall(6);
+  run(sim, 2);
+  sim.simulateRopeBreak();
+  assert.ok(runUntil(sim, () => sim.crashed, 10), "без ОС кабина должна сесть на буфер");
+  assert.ok(sim.carPosM <= ELEVATOR.bufferFloorM + 0.001, "кабина в приямке на буфере");
+  assert.ok(sim.carVelMps === 0, "кабина стоит на буфере");
+  assert.ok(sim.faults.some(f => f.code === "БУФ"), "падение на буфер записано");
+  assert.ok(sim.repairRope(), "ремонт после падения");
+  console.log("✓ ОС отключён: падение на буфер приямка");
+}
+
+// 11) Контакт ДК, концевые отключены, журнал ошибок
+{
+  const sim = new ElevatorSim(ELEVATOR);
+  sim.setDoorContactFault(true);
+  assert.ok(!sim.safetyOk, "разомкнутый контакт ДК размыкает цепь");
+  assert.ok(sim.safetyReasons().some(r => r.includes("контакт дверей")), "причина видна в цепи");
+  sim.registerCarCall(5);
+  run(sim, 3);
+  assert.ok(sim.carPosM === 0 && sim.targetFloor === null, "с разомкнутым ДК кабина не поедет");
+  sim.setDoorContactFault(false);
+  assert.ok(sim.safetyOk, "восстановленный контакт замыкает цепь");
+  assert.ok(runUntil(sim, () => sim.door > 0.9, 30), "после ремонта ДК лифт едет");
+
+  // концевые отключены: в ревизии кабина уходит ниже -0.12
+  const sim2 = new ElevatorSim(ELEVATOR);
+  sim2.setRoofInspection(true);
+  sim2.setLimitsDisabled(true);
+  sim2.roofDownHeld = true;
+  run(sim2, 3);
+  assert.ok(sim2.carPosM < -0.12, "без концевых кабина уходит ниже нижнего предела");
+  assert.ok(sim2.carPosM >= ELEVATOR.pitFloorM - 0.001, "но не ниже пола приямка");
+  sim2.roofDownHeld = false;
+  console.log("✓ контакт ДК, отключённые концевые, журнал ошибок");
+}
+
 console.log("\nВсе тесты модели лифта пройдены.");

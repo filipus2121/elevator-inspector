@@ -87,6 +87,20 @@ export class ElevatorSim {
     this._doorCycleStartS = null; // начало текущего цикла дверей (для замеров)
     this._doorCyclePhase = null;  // "opening" | "closing"
 
+    // --- Лаборатория безопасности (v0.4): ОС, ловители, концевые, контакт ДК
+    this.governorDisabled = false;  // ОС отключён (лаборатория)
+    this.catchersDisabled = false;  // ловители отключены (лаборатория)
+    this.limitsDisabled = false;    // концевые выключатели отключены (лаборатория)
+    this.doorContactFault = false;  // контакт дверей кабины разомкнут (неисправность)
+    this.ropeBroken = false;        // обрыв каната (лаборатория)
+    this.governorTripped = false;   // ОС сработал
+    this.catchersEngaged = false;   // ловители сидят на направляющих
+    this.crashed = false;           // кабина села на буфера приямка
+    this.governorTrips = 0;         // сколько раз срабатывал ОС
+    this.ropeBreaks = 0;            // сколько раз рвался канат
+    this.faults = [];               // журнал ошибок станции {t, code, text}
+    this.faultCount = 0;
+
     this.events = [];
     this._lowLimitLogged = false;
     this._highLimitLogged = false;
@@ -134,12 +148,18 @@ export class ElevatorSim {
       r.push(`замок ДШ этажа ${this.manualLandingFloor} открыт (треугольник)`);
     if (this.roofStop) r.push("СТОП на крыше кабины нажат");
     if (this.pitStop) r.push("СТОП в приямке нажат");
+    if (this.doorContactFault) r.push("контакт дверей кабины разомкнут");
+    if (this.governorTripped) r.push("ограничитель скорости сработал");
+    if (this.catchersEngaged) r.push("ловители сидят на направляющих");
+    if (this.ropeBroken) r.push("канат оборван");
+    if (this.crashed) r.push("кабина на буфере приямка");
     return r;
   }
   get safetyOk() { return this.safetyReasons().length === 0; }
   get doorsFullyClosed() { return this.door <= 0.001 && this.doorState === "closed"; }
   canRunNormal() {
     // Перегруженная кабина не поедет: станция запрещает пуск до снятия веса.
+    if (this.ropeBroken || this.catchersEngaged || this.crashed) return false;
     return this.powerOn && this.effectiveMode() === "normal" && this.safetyOk && this.doorsFullyClosed && !this.overload;
   }
   /** Разгон с учётом нагрузки: чем тяжелее кабина, тем мягче разгон. */
@@ -149,7 +169,8 @@ export class ElevatorSim {
     return this.cfg.accelerationMps2 * (1 - f * k);
   }
   canRunInspection() {
-    return this.powerOn && this.effectiveMode() === "inspection" && !this.roofStop && !this.pitStop;
+    if (this.ropeBroken || this.catchersEngaged || this.crashed) return false;
+    return this.powerOn && this.effectiveMode() === "inspection" && !this.roofStop && !this.pitStop && !this.doorContactFault;
   }
 
   // ---------- Вызовы / приказы ----------
@@ -340,6 +361,115 @@ export class ElevatorSim {
     this.log(on ? "СТОП в приямке НАЖАТ — привод заблокирован." : "СТОП в приямке отжата.", on ? "warn" : "info");
   }
 
+  // ---------- Лаборатория безопасности (v0.4) ----------
+  /** Записать ошибку в журнал станции. Коды — условные, для тренажёра. */
+  recordFault(code, text) {
+    this.faultCount++;
+    this.faults.push({ t: this.time, code, text });
+    if (this.faults.length > 60) this.faults.shift();
+    this.log(`⚠ Ошибка станции [${code}]: ${text}`, "alarm");
+  }
+  clearFaults() {
+    const n = this.faults.length;
+    this.faults = [];
+    this.log(`Журнал ошибок сброшен (${n} записей). Станция в норме.`);
+  }
+  setGovernorDisabled(on) {
+    if (this.governorDisabled === on) return;
+    this.governorDisabled = on;
+    this.log(on ? "🧪 Лаборатория: ограничитель скорости ОТКЛЮЧЁН. При обрыве каната ОС не сработает!" : "🧪 Лаборатория: ограничитель скорости включён.", on ? "warn" : "info");
+  }
+  setCatchersDisabled(on) {
+    if (this.catchersDisabled === on) return;
+    this.catchersDisabled = on;
+    this.log(on ? "🧪 Лаборатория: ловители ОТКЛЮЧЕНЫ. Даже сработавший ОС не остановит кабину!" : "🧪 Лаборатория: ловители включены.", on ? "warn" : "info");
+  }
+  setLimitsDisabled(on) {
+    if (this.limitsDisabled === on) return;
+    this.limitsDisabled = on;
+    this.log(on ? "🧪 Лаборатория: концевые выключатели ОТКЛЮЧЕНЫ. В ревизии кабина дойдёт до буфера!" : "🧪 Лаборатория: концевые выключатели включены.", on ? "warn" : "info");
+  }
+  setDoorContactFault(on) {
+    if (this.doorContactFault === on) return;
+    this.doorContactFault = on;
+    if (on) { this._tripEmergency("контакт дверей кабины разомкнут"); this.recordFault("ДК", "контакт дверей кабины разомкнут — станция не даст пуск"); }
+    else this.log("Контакт дверей кабины восстановлен.");
+  }
+  /** Обрыв каната: кабина уходит в свободное падение, дальше — ОС и ловители. */
+  simulateRopeBreak() {
+    if (this.ropeBroken) return;
+    this.ropeBroken = true;
+    this.ropeBreaks++;
+    this._tripEmergency("обрыв каната");
+    this.recordFault("КАН", "обрыв подвесочных канатов");
+    this.log("💥 ОБРЫВ КАНАТА! Кабина в свободном падении — смотри, как сработают ОС и ловители.", "alarm");
+  }
+  /** Снять ловители и взвести ОС (делается из приямка после остановки). */
+  resetCatchers() {
+    if (!this.catchersEngaged && !this.governorTripped) return false;
+    if (!this.stopped) return false;
+    this.catchersEngaged = false;
+    this.governorTripped = false;
+    this.log("Ловители сняты с направляющих, ОС взведён. Кабина снова на подвеске — но канат всё ещё оборван, нужен ремонт.");
+    return true;
+  }
+  /** Заменить канат (ремонт после обрыва/падения на буфер). */
+  repairRope() {
+    if (!this.ropeBroken) return false;
+    this.ropeBroken = false;
+    this.catchersEngaged = false;
+    this.governorTripped = false;
+    this.crashed = false;
+    this.carVelMps = 0;
+    // После ремонта кабину поднимают ревизией на первый этаж
+    this.carPosM = 0;
+    this.log("Канат заменён, кабина поднята ревизией на 1-й этаж. Лифт возвращён в строй.");
+    return true;
+  }
+  _tickRopeBreak(dt) {
+    const g = this.cfg.gravityMps2 ?? 9.81;
+    const trip = this.cfg.governorTripSpeedMps ?? 1.15;
+    const catcherDecel = this.cfg.catcherDecelMps2 ?? 2.0;
+    const bufferFloor = this.cfg.bufferFloorM ?? -0.30;
+    if (this.catchersEngaged) {
+      // Ловители тормозят кабину на направляющих
+      this.carVelMps = approach(this.carVelMps, 0, catcherDecel * dt);
+      this.carPosM += this.carVelMps * dt;
+      if (this.carPosM < bufferFloor) this.carPosM = bufferFloor;
+      if (this.stopped && !this._catcherStopLogged) {
+        this._catcherStopLogged = true;
+        this.log(`Ловители остановили кабину на высоте ${this.carPosM.toFixed(2)} м. Спускайся в приямок и снимай их.`, "governor");
+      }
+      return;
+    }
+    this._catcherStopLogged = false;
+    // Свободное падение вниз
+    this.carVelMps -= g * dt;
+    this.carPosM += this.carVelMps * dt;
+    if (!this.governorTripped && !this.governorDisabled && Math.abs(this.carVelMps) >= trip) {
+      this.governorTripped = true;
+      this.governorTrips++;
+      this.recordFault("ОС", `ограничитель скорости сработал на ${Math.abs(this.carVelMps).toFixed(2)} м/с`);
+      this.log(`🛑 ОГРАНИЧИТЕЛЬ СКОРОСТИ СРАБОТАЛ на ${Math.abs(this.carVelMps).toFixed(2)} м/с! Ловители вцепляются в направляющие…`, "governor");
+      if (!this.catchersDisabled) {
+        this.catchersEngaged = true;
+        this.log("Ловители сели на направляющие — кабина тормозится.", "governor");
+      } else {
+        this.log("⚠ Ловители ОТКЛЮЧЕНЫ лабораторией — кабину ничто не остановит!", "alarm");
+      }
+    }
+    if (this.carPosM <= bufferFloor) {
+      this.carPosM = bufferFloor;
+      if (!this.crashed) {
+        this.crashed = true;
+        this.carVelMps = 0;
+        this.recordFault("БУФ", "кабина села на буфера приямка");
+        this.log("💥 БАМ! Кабина села на буфера приямка. В реальном мире — серьёзная авария. Здесь — только игра.", "crash");
+      }
+      this.carVelMps = 0;
+    }
+  }
+
   // ---------- Сервисная панель кабины (на ключе) ----------
   setAttendant(on) {
     if (this.attendantMode === on) return;
@@ -385,10 +515,14 @@ export class ElevatorSim {
     this._tickManualDoor(dt);
     this._tickCarDoor(dt);
 
-    const mode = this.effectiveMode();
-    if (mode === "inspection") this._tickInspection(dt);
-    else if (mode === "normal") this._tickNormal(dt);
-    else this._brake(dt, this.cfg.emergencyDecelMps2); // без питания — только тормоз
+    if (this.ropeBroken) {
+      this._tickRopeBreak(dt); // канат оборван: гравитация, ОС, ловители, буфер
+    } else {
+      const mode = this.effectiveMode();
+      if (mode === "inspection") this._tickInspection(dt);
+      else if (mode === "normal") this._tickNormal(dt);
+      else this._brake(dt, this.cfg.emergencyDecelMps2); // без питания — только тормоз
+    }
 
     // Фирменный характер: стук при подъёме именно с 1-го этажа
     if (wasMoving === false && this.atFloorExact(this.minFloor)) this._knock1Armed = true;
@@ -518,7 +652,9 @@ export class ElevatorSim {
   _tickInspection(dt) {
     if (!this.canRunInspection()) { this._brake(dt, this.cfg.emergencyDecelMps2); return; }
     const dir = this._inspectionDir();
-    const lowLimit = -0.12, highLimit = this.topPosM + 0.12;
+    // Концевые отключены лабораторией — кабина дойдёт до буфера/перекрытия
+    const lowLimit = this.limitsDisabled ? (this.cfg.pitFloorM ?? -0.35) : -0.12;
+    const highLimit = this.limitsDisabled ? this.topPosM + 0.35 : this.topPosM + 0.12;
     let desired = dir * this.cfg.inspectionSpeedMps;
     if (dir < 0 && this.carPosM <= lowLimit) {
       desired = 0; this.carPosM = lowLimit;

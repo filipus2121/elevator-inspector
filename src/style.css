@@ -83,6 +83,9 @@ button.alarm-yellow:hover:not(:disabled){background:#dec13b}
 #panelLoad select{background:#11161a;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:6px 8px;font-size:14px}
 #panelLoad .row{margin-top:7px}
 #panelLoad .row label{display:flex;gap:8px;align-items:center}
+.lab{margin-top:12px;border-top:1px dashed #46535f;padding-top:10px}
+.lab h4{margin:0 0 8px;font-size:13px;color:#ffb02e}
+.lab .row{margin-top:7px}
 @media (max-width:980px){
   .layout{grid-template-columns:1fr}
   .cop{grid-template-columns:repeat(5,1fr)}

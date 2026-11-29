@@ -203,6 +203,16 @@ $("btnBoardCargo").onclick = () => {
   if (sim.boardPassenger(300, dest)) { beep(); ach.paxBoarded = true; }
 };
 $("btnObstruction").onclick = () => { sim.setDoorObstruction(!sim.doorObstruction); contactor(); };
+// Лаборатория безопасности (v0.4) — только из шкафа управления
+$("labGov").onclick = () => { sim.setGovernorDisabled(!sim.governorDisabled); contactor(); };
+$("labCatch").onclick = () => { sim.setCatchersDisabled(!sim.catchersDisabled); contactor(); };
+$("labLimits").onclick = () => { sim.setLimitsDisabled(!sim.limitsDisabled); contactor(); };
+$("labDoorContact").onclick = () => { sim.setDoorContactFault(!sim.doorContactFault); contactor(); };
+$("labRope").onclick = () => { sim.simulateRopeBreak(); knockSound(true); shakeImpulse = Math.max(shakeImpulse, 1.5); };
+$("labResetCatchers").onclick = () => { if (sim.resetCatchers()) contactor(); };
+$("labRepairRope").onclick = () => { if (sim.repairRope()) contactor(); };
+$("labClearFaults").onclick = () => { sim.clearFaults(); contactor(); };
+$("pitResetCatchers").onclick = () => { if (sim.resetCatchers()) contactor(); };
 $("btnMute").onclick = () => { muted = !muted; $("btnMute").textContent = muted ? "🔇 Тихо" : "🔊 Звук"; };
 $("btnReset").onclick = () => location.reload();
 $("cfgLine").textContent =
@@ -655,6 +665,12 @@ function drawPit() {
   ctx.fillStyle = "#39434e"; ctx.fill(); ctx.strokeStyle = "#5b6a78"; ctx.stroke();
   ctx.beginPath(); ctx.arc(175, 455, 12, 0, Math.PI * 2); ctx.fillStyle = "#161d24"; ctx.fill();
   label("натяжное ОС", 175, 520, 11, "#9fb6c6");
+  // статус ОС и ловителей на направляющей
+  const govTxt = sim.governorTripped ? "ОС СРАБОТАЛ" : sim.governorDisabled ? "ОС ОТКЛЮЧЁН" : "ОС взведён";
+  const catTxt = sim.catchersEngaged ? "ЛОВИТЕЛИ НА НАПРАВЛЯЮЩИХ" : sim.catchersDisabled ? "ловители отключены" : "ловители на месте";
+  label(govTxt, 175, 545, 11, sim.governorTripped ? "#ff8a8a" : "#9fb6c6", "center", sim.governorTripped);
+  label(catTxt, 480, 36, 13, sim.catchersEngaged ? "#ff8a8a" : "#cfd6dd", "center", sim.catchersEngaged);
+  if (sim.ropeBroken) label("⚠ КАНАТ ОБОРВАН", 480, 60, 14, "#ff5c5c", "center", true);
   // скобы-лестница
   ctx.strokeStyle = "#7d8a96"; ctx.lineWidth = 5;
   for (let y = 150; y < 530; y += 52) { ctx.beginPath(); ctx.moveTo(755, y); ctx.lineTo(800, y); ctx.stroke(); }
@@ -690,6 +706,9 @@ const tasksDef = [
   ["paxCarried", "Посадить пассажира и довезти до его этажа"],
   ["overloaded", "Довести кабину до перегруза (больше 1000 кг)"],
   ["doorReversed", "Вызвать реверс дверей препятствием в проёме"],
+  ["ropeSurvived", "Пережить обрыв каната: ОС и ловители остановили кабину"],
+  ["catcherReset", "Снять ловители в приямке и заменить канат"],
+  ["faultCleared", "Сбросить журнал ошибок станции в шкафу LCM3"],
 ];
 let lastTaskSig = "", lastLogCount = -1, seenEvents = 0;
 
@@ -706,6 +725,7 @@ function updateUI() {
   const mode = sim.effectiveMode();
   // шапка
   $("badgeMode").textContent =
+    sim.ropeBroken ? "КАНАТ ОБОРВАН" :
     mode === "off" ? "БЕЗ ПИТАНИЯ" :
     mode === "inspection" ? "РЕВИЗИЯ / СЕРВИС" :
     sim.levelingFloor !== null ? `ВЫРАВНИВАНИЕ · ЭТАЖ ${sim.levelingFloor}` :
@@ -834,12 +854,37 @@ function updateUI() {
       `скорость: ${sim.carVelMps.toFixed(2)} м/с   двери: ${doorWord()}\n` +
       `цепь без.: ${reasons.length ? "РАЗОМКНУТА — " + reasons.join("; ") : "OK"}\n` +
       `нагрузка: ${sim.loadKg} кг${sim.overload ? "  ⚠ ПЕРЕГРУЗ" : ""}   реверсы дверей: ${sim.doorReversals}\n` +
+      `ОС: ${sim.governorTripped ? "СРАБОТАЛ" : sim.governorDisabled ? "ОТКЛ (лаб.)" : "взведён"}   ловители: ${sim.catchersEngaged ? "НА НАПРАВЛЯЮЩИХ" : sim.catchersDisabled ? "ОТКЛ (лаб.)" : "на месте"}   канат: ${sim.ropeBroken ? "ОБОРВАН" : "цел"}\n` +
+      `ошибки: ${sim.faultCount}${sim.faults.length ? " · посл.: [" + sim.faults[sim.faults.length - 1].code + "] " + sim.faults[sim.faults.length - 1].text : ""}\n` +
       `задание: ${sim.levelingFloor !== null ? `выравнивание ${sim.levelingFloor}, ${sim.levelingRemainingS.toFixed(1)} с` : sim.targetFloor ?? "—"}   вызовы: ${sim.hallCalls.size}  приказы: ${sim.carCalls.size}\n` +
       `сервис-панель кабины: ${serviceSwitchState.length ? serviceSwitchState.join(", ") : "все переключатели выкл"}`
     : "[ дисплей LCM3 погашен — нет питания ]";
   // приямок
   $("pitStopToggle").textContent = sim.pitStop ? "СТОП приямка НАЖАТА" : "СТОП приямка отжата";
   $("pitStopToggle").classList.toggle("on", sim.pitStop);
+  $("pitSafetyText").textContent = sim.crashed
+    ? "💥 Кабина села на буфера! Нужен ремонт каната (кнопка в шкафу LCM3)."
+    : sim.catchersEngaged
+    ? "🛑 Ловители сидят на направляющих! Сними их кнопкой ниже, затем замени канат в шкафу."
+    : sim.ropeBroken
+    ? "Канат оборван, кабина на ловителях/буфере. Сначала сними ловители, потом ремонт."
+    : "ОС взведён, ловители на месте, буфера в норме.";
+  $("pitResetCatchers").disabled = !(sim.catchersEngaged || sim.governorTripped);
+  // лаборатория: подписи тумблеров
+  const labState = [
+    ["labGov", "ОС отключён", sim.governorDisabled],
+    ["labCatch", "Ловители отключены", sim.catchersDisabled],
+    ["labLimits", "Концевые отключены", sim.limitsDisabled],
+    ["labDoorContact", "Контакт ДК разомкнут", sim.doorContactFault],
+  ];
+  for (const [id, lbl, on] of labState) {
+    const el = $(id);
+    el.textContent = `${lbl}: ${on ? "ДА" : "НЕТ"}`;
+    el.classList.toggle("on", on);
+  }
+  $("labRope").disabled = sim.ropeBroken;
+  $("labResetCatchers").disabled = !(sim.catchersEngaged || sim.governorTripped);
+  $("labRepairRope").disabled = !sim.ropeBroken;
 
   // приборы
   $("mPos").textContent = `${sim.carPosM.toFixed(2)} м`;
@@ -860,6 +905,10 @@ function updateUI() {
     `${sim.lastDoorOpenS !== null ? sim.lastDoorOpenS.toFixed(1) + " с" : "—"} / ${sim.lastDoorCloseS !== null ? sim.lastDoorCloseS.toFixed(1) + " с" : "—"}`;
   $("mLeveling").textContent = sim.lastLevelingS !== null ? `${sim.lastLevelingS.toFixed(0)} с` : "—";
   $("mOverloads").textContent = String(sim.overloadEvents);
+  $("mGovernor").textContent = sim.governorTripped ? "СРАБОТАЛ" : sim.governorDisabled ? "отключён (лаб.)" : "взведён";
+  $("mCatchers").textContent = sim.catchersEngaged ? "НА НАПРАВЛЯЮЩИХ" : sim.catchersDisabled ? "отключены (лаб.)" : "на месте";
+  $("mLimits").textContent = `${sim.limitsDisabled ? "концевые откл." : "концевые в норме"} / ${sim.doorContactFault ? "ДК РАЗОМКНУТ" : "ДК в норме"}`;
+  $("mFaultsLog").textContent = String(sim.faultCount);
 
   // задания
   const state = {
@@ -868,6 +917,9 @@ function updateUI() {
     paxCarried: sim.passengersCarried > 0,
     overloaded: sim.overloadEvents > 0,
     doorReversed: sim.doorReversals > 0,
+    ropeSurvived: sim.governorTrips > 0 && !sim.crashed,
+    catcherReset: sim.ropeBreaks > 0 && !sim.ropeBroken && !sim.catchersEngaged,
+    faultCleared: sim.faultCount > 0 && sim.faults.length === 0,
   };
   const sig = tasksDef.map(([k]) => (state[k] ? "1" : "0")).join("");
   if (sig !== lastTaskSig) {
@@ -893,6 +945,14 @@ function updateUI() {
     if (e.kind === "knock10") {
       knockSound(true);
       if (location === "cabin" || location === "roof") shakeImpulse = Math.max(shakeImpulse, 1.35);
+    }
+    if (e.kind === "governor") {
+      knockSound(true);
+      if (location === "cabin" || location === "roof" || location === "pit") shakeImpulse = Math.max(shakeImpulse, 1.2);
+    }
+    if (e.kind === "crash") {
+      knockSound(true);
+      shakeImpulse = Math.max(shakeImpulse, 1.8);
     }
   }
   // Сигнал перегруза: короткие бипы, пока двери открыты и вес не снят
