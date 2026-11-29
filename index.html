@@ -115,6 +115,28 @@
           <button id="cabDown" class="holdbtn">⬇ Прогон вниз<br><small>удерживать</small></button>
         </div>
         <p class="small">В сервисном режиме станция не отвечает на вызовы: кабина движется только с этой панели на ревизионной скорости.</p>
+        <div class="lab">
+          <h4>🧪 Лаборатория безопасности</h4>
+          <div class="row">
+            <button id="labGov" class="toggle">ОС отключён: НЕТ</button>
+            <button id="labCatch" class="toggle">Ловители отключены: НЕТ</button>
+          </div>
+          <div class="row">
+            <button id="labLimits" class="toggle">Концевые отключены: НЕТ</button>
+            <button id="labDoorContact" class="toggle">Контакт ДК разомкнут: НЕТ</button>
+          </div>
+          <div class="row">
+            <button id="labRope" class="warning">💥 Обрыв каната!</button>
+          </div>
+          <div class="row">
+            <button id="labResetCatchers">Снять ловители / взвести ОС</button>
+            <button id="labRepairRope">Заменить канат (ремонт)</button>
+          </div>
+          <div class="row">
+            <button id="labClearFaults">Сбросить журнал ошибок</button>
+          </div>
+          <p class="small">Эксперименты, которых в реале не делают. Коды ошибок — условные, для тренажёра.</p>
+        </div>
       </section>
 
       <section class="card" id="panelLoad">
@@ -141,6 +163,10 @@
         <div class="row">
           <button id="pitStopToggle" class="toggle stop">СТОП приямка отжата</button>
         </div>
+        <p id="pitSafetyText" class="small">ОС взведён, ловители на месте, буфера в норме.</p>
+        <div class="row">
+          <button id="pitResetCatchers">Снять ловители / взвести ОС</button>
+        </div>
         <p class="small">Первое правило приямка — нажми СТОП. Здесь буфера кабины и противовеса и натяжное устройство ограничителя скорости.</p>
       </section>
 
@@ -161,6 +187,10 @@
           <div><dt>Двери: откр / закр</dt><dd id="mDoorTime">—</dd></div>
           <div><dt>Выравнивание (посл.)</dt><dd id="mLeveling">—</dd></div>
           <div><dt>Перегрузов</dt><dd id="mOverloads">0</dd></div>
+          <div><dt>Ограничитель скорости</dt><dd id="mGovernor">взведён</dd></div>
+          <div><dt>Ловители</dt><dd id="mCatchers">на месте</dd></div>
+          <div><dt>Концевые / контакт ДК</dt><dd id="mLimits">в норме</dd></div>
+          <div><dt>Ошибок станции</dt><dd id="mFaultsLog">0</dd></div>
         </dl>
       </section>
 
