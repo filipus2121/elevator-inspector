@@ -252,4 +252,41 @@ function runUntil(sim, predicate, maxSeconds = 30) {
   console.log("✓ контакт ДК, отключённые концевые, журнал ошибок");
 }
 
+// 12) Пожарный режим (ПОЖ), Независимый (НЕЗ), ручное растормаживание (0 В) и телеметрия
+{
+  const sim = new ElevatorSim(ELEVATOR);
+  sim.registerCarCall(7);
+  assert.ok(runUntil(sim, () => sim.door > 0.9, 35), "прибытие на 7-й");
+  sim.registerHallCall(9, "down");
+  sim.setFireMode(true);
+  assert.equal(sim.hallCalls.size, 0, "ПОЖ сбрасывает этажные вызовы");
+  assert.ok(runUntil(sim, () => sim.atFloorExact(1) && sim.door > 0.9, 40), "ПОЖ срочно возвращает на 1-й и открывает двери");
+  run(sim, ELEVATOR.doorDwellTimeS + 3);
+  assert.ok(sim.door > 0.9, "в ПОЖ двери остаются открытыми");
+  sim.setFireMode(false);
+
+  // Независимый режим
+  sim.setIndependentMode(true);
+  sim.registerHallCall(5, "up");
+  run(sim, 2);
+  assert.equal(sim.hallCalls.size, 0, "в НЕЗ этажные вызовы не копятся");
+  sim.setIndependentMode(false);
+
+  // Ручное растормаживание без питания: пустая кабина (1150 кг) легче противовеса (1600 кг) -> едет вверх
+  const sim2 = new ElevatorSim(ELEVATOR);
+  sim2.carPosM = sim2.floorPosM(3);
+  sim2.setPower(false);
+  sim2.setManualBrakeRelease(true);
+  run(sim2, 3);
+  assert.ok(sim2.carPosM > sim2.floorPosM(3) + 0.1, "пустая кабина при растормаживании ползёт вверх к противовесу");
+  sim2.setManualBrakeRelease(false);
+
+  // Телеметрия тока и ускорения на ходу
+  const sim3 = new ElevatorSim(ELEVATOR);
+  sim3.registerCarCall(4);
+  run(sim3, 1.5);
+  assert.ok(sim3.motorCurrentA > 0, "ток двигателя на ходу ненулевой");
+  console.log("✓ ПОЖ, НЕЗ, ручное растормаживание от перевеса и телеметрия");
+}
+
 console.log("\nВсе тесты модели лифта пройдены.");

@@ -20,6 +20,10 @@ let rideDistanceInside = 0;
 let neighbor = null, neighborTimer = 9;
 let servicePanelOpen = false;
 let shakeImpulse = 0;
+let timeScale = 1;
+const scopeData = []; // {v, a, i}
+let emergency = null; // {id, title, startT, checkDone}
+let emergenciesSolved = 0;
 
 // ---------- Звук (WebAudio, запускается по первому клику) ----------
 let actx = null, motorOsc = null, motorGain = null, muted = false;
@@ -183,6 +187,9 @@ holdButton($("roofUp"), (v) => { sim.roofUpHeld = v; });
 holdButton($("roofDown"), (v) => { sim.roofDownHeld = v; });
 $("cabPowerToggle").onclick = () => { sim.setPower(!sim.powerOn); contactor(); };
 $("cabServiceToggle").onclick = () => { sim.setCabinetService(!sim.cabinetService); contactor(); };
+$("cabFireToggle").onclick = () => { sim.setFireMode(!sim.fireMode); contactor(); };
+$("cabIndepToggle").onclick = () => { sim.setIndependentMode(!sim.independentMode); contactor(); };
+holdButton($("cabBrakeRelease"), (v) => { sim.setManualBrakeRelease(v); });
 holdButton($("cabUp"), (v) => { sim.cabinetUpHeld = v; });
 holdButton($("cabDown"), (v) => { sim.cabinetDownHeld = v; });
 $("pitStopToggle").onclick = () => { sim.setPitStop(!sim.pitStop); contactor(); };
@@ -213,6 +220,56 @@ $("labResetCatchers").onclick = () => { if (sim.resetCatchers()) contactor(); };
 $("labRepairRope").onclick = () => { if (sim.repairRope()) contactor(); };
 $("labClearFaults").onclick = () => { sim.clearFaults(); contactor(); };
 $("pitResetCatchers").onclick = () => { if (sim.resetCatchers()) contactor(); };
+// Скорость времени (v0.5)
+const timeBtns = [["tPause", 0], ["t01", 0.1], ["t025", 0.25], ["t1", 1], ["t2", 2]];
+for (const [id, s] of timeBtns) {
+  $(id).onclick = () => {
+    timeScale = s;
+    for (const [bid] of timeBtns) $(bid).classList.toggle("on", bid === id);
+  };
+}
+// Аварийная служба диспетчера (v0.5)
+function startEmergency() {
+  if (emergency) return;
+  const pick = Math.floor(Math.random() * 4);
+  if (pick === 0) {
+    sim.carPosM = sim.floorPosM(4) + 1.2;
+    sim.carVelMps = 0;
+    sim.setPower(false);
+    emergency = {
+      title: "Застрял пассажир между 4 и 5 этажами (пропало питание). Подай питание или растормози вручную в шкафу LCM3 и доведи кабину до этажа.",
+      startT: sim.time,
+      checkDone: () => sim.powerOn && sim.atFloorExact() && sim.door > 0.7,
+    };
+  } else if (pick === 1) {
+    sim.setDoorContactFault(true);
+    emergency = {
+      title: "Станция не даёт пуск: разомкнут контакт дверей кабины (ДК). Найди неисправность и восстанови контакт.",
+      startT: sim.time,
+      checkDone: () => !sim.doorContactFault && sim.safetyOk,
+    };
+  } else if (pick === 2) {
+    sim.registerCarCall(6);
+    sim.carPosM = sim.floorPosM(5);
+    sim.simulateRopeBreak();
+    emergency = {
+      title: "Авария: обрыв каната, сработал ОС! Сними ловители в приямке, замени канат в шкафу LCM3 и верни лифт в строй.",
+      startT: sim.time,
+      checkDone: () => !sim.ropeBroken && !sim.catchersEngaged && sim.safetyOk,
+    };
+  } else {
+    sim.carPosM = sim.floorPosM(3);
+    sim.door = 1; sim.doorState = "open";
+    sim.setDoorObstruction(true);
+    emergency = {
+      title: "На 3-м этаже не закрываются двери — что-то мешает в проёме. Убери препятствие и закрой двери.",
+      startT: sim.time,
+      checkDone: () => !sim.doorObstruction && sim.doorsFullyClosed,
+    };
+  }
+  sim.log(`🚨 ДИСПЕТЧЕР: ${emergency.title}`, "alarm");
+}
+$("btnEmergency").onclick = startEmergency;
 $("btnMute").onclick = () => { muted = !muted; $("btnMute").textContent = muted ? "🔇 Тихо" : "🔊 Звук"; };
 $("btnReset").onclick = () => location.reload();
 $("cfgLine").textContent =
@@ -709,6 +766,9 @@ const tasksDef = [
   ["ropeSurvived", "Пережить обрыв каната: ОС и ловители остановили кабину"],
   ["catcherReset", "Снять ловители в приямке и заменить канат"],
   ["faultCleared", "Сбросить журнал ошибок станции в шкафу LCM3"],
+  ["fireUsed", "Включить пожарный режим (ПОЖ) и вернуть кабину на 1-й этаж"],
+  ["manualEvac", "Выполнить ручное растормаживание (0 В) в шкафу LCM3"],
+  ["emergDone", "Выполнить хотя бы одну аварийную заявку диспетчера"],
 ];
 let lastTaskSig = "", lastLogCount = -1, seenEvents = 0;
 
@@ -726,9 +786,11 @@ function updateUI() {
   // шапка
   $("badgeMode").textContent =
     sim.ropeBroken ? "КАНАТ ОБОРВАН" :
-    mode === "off" ? "БЕЗ ПИТАНИЯ" :
+    mode === "off" ? (sim.manualBrakeRelease ? "РАСТОРМОЖЕН (0 В)" : "БЕЗ ПИТАНИЯ") :
+    mode === "fire" ? "ПОЖАРНЫЙ РЕЖИМ" :
     mode === "inspection" ? "РЕВИЗИЯ / СЕРВИС" :
     sim.levelingFloor !== null ? `ВЫРАВНИВАНИЕ · ЭТАЖ ${sim.levelingFloor}` :
+    sim.independentMode ? "НЕЗАВИСИМЫЙ (НЕЗ)" :
     sim.attendantMode ? "ЛИФТЁР" :
     sim.specialLoadMode ? "СПЕЦЗАГРУЗКА" : "НОРМАЛЬНАЯ РАБОТА";
   $("badgeMode").className = "badge" + (mode === "normal" && !sim.attendantMode && !sim.specialLoadMode && sim.levelingFloor === null ? " ok" : mode === "off" ? " bad" : "");
@@ -840,6 +902,11 @@ function updateUI() {
   $("cabPowerToggle").classList.toggle("on", !sim.powerOn);
   $("cabServiceToggle").textContent = `Сервис: ${sim.cabinetService ? "ВКЛ" : "ВЫКЛ"}`;
   $("cabServiceToggle").classList.toggle("on", sim.cabinetService);
+  $("cabFireToggle").textContent = `🔥 Пожарный (ПОЖ): ${sim.fireMode ? "ВКЛ" : "ВЫКЛ"}`;
+  $("cabFireToggle").classList.toggle("on", sim.fireMode);
+  $("cabIndepToggle").textContent = `🔒 Независимый (НЕЗ): ${sim.independentMode ? "ВКЛ" : "ВЫКЛ"}`;
+  $("cabIndepToggle").classList.toggle("on", sim.independentMode);
+  $("cabBrakeRelease").disabled = sim.powerOn || sim.ropeBroken || sim.catchersEngaged;
   $("cabinetDisplay").className = "display" + (sim.powerOn ? "" : " off");
   const serviceSwitchState = [
     sim.attendantMode ? "лифтёр" : null,
@@ -909,6 +976,24 @@ function updateUI() {
   $("mCatchers").textContent = sim.catchersEngaged ? "НА НАПРАВЛЯЮЩИХ" : sim.catchersDisabled ? "отключены (лаб.)" : "на месте";
   $("mLimits").textContent = `${sim.limitsDisabled ? "концевые откл." : "концевые в норме"} / ${sim.doorContactFault ? "ДК РАЗОМКНУТ" : "ДК в норме"}`;
   $("mFaultsLog").textContent = String(sim.faultCount);
+  const diffKg = Math.round(((CFG.carMassKg ?? 1150) + sim.loadKg) - sim.counterweightMassKg());
+  $("mCurrent").textContent = `${sim.motorCurrentA.toFixed(1)} А · перевес ${diffKg >= 0 ? "+" : ""}${diffKg} кг`;
+  $("mEmergSolved").textContent = String(emergenciesSolved);
+
+  // аварийная заявка
+  if (emergency) {
+    $("panelEmergency").style.display = "";
+    $("emergText").textContent = emergency.title;
+    $("emergMeta").textContent = `В работе: ${Math.floor(sim.time - emergency.startT)} с`;
+    if (emergency.checkDone()) {
+      const elapsed = Math.round(sim.time - emergency.startT);
+      emergenciesSolved++;
+      sim.log(`✅ Аварийная заявка выполнена за ${elapsed} с! Диспетчер благодарит.`, "ding");
+      emergency = null;
+    }
+  } else {
+    $("panelEmergency").style.display = "none";
+  }
 
   // задания
   const state = {
@@ -920,6 +1005,9 @@ function updateUI() {
     ropeSurvived: sim.governorTrips > 0 && !sim.crashed,
     catcherReset: sim.ropeBreaks > 0 && !sim.ropeBroken && !sim.catchersEngaged,
     faultCleared: sim.faultCount > 0 && sim.faults.length === 0,
+    fireUsed: sim.fireTrips > 0 && sim.atFloorExact(CFG.mainLandingFloor ?? 1),
+    manualEvac: sim.manualEvacuations > 0,
+    emergDone: emergenciesSolved > 0,
   };
   const sig = tasksDef.map(([k]) => (state[k] ? "1" : "0")).join("");
   if (sig !== lastTaskSig) {
@@ -1015,16 +1103,45 @@ function landingHint() {
   return "Вызов регистрируется станцией и обслуживается по собирательной логике.";
 }
 
+// ---------- Осциллограф (v0.5) ----------
+function drawScope() {
+  const sc = $("scope");
+  if (!sc) return;
+  const sctx = sc.getContext("2d");
+  const w = sc.width, h = sc.height;
+  sctx.clearRect(0, 0, w, h);
+  sctx.strokeStyle = "#1b242d";
+  sctx.beginPath(); sctx.moveTo(0, h / 2); sctx.lineTo(w, h / 2); sctx.stroke();
+  if (scopeData.length < 2) return;
+  const plot = (fn, color) => {
+    sctx.strokeStyle = color; sctx.lineWidth = 1.5;
+    sctx.beginPath();
+    scopeData.forEach((p, idx) => {
+      const x = (idx / (scopeData.length - 1)) * w;
+      const y = h / 2 - fn(p) * (h * 0.42);
+      if (idx === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+    });
+    sctx.stroke();
+  };
+  plot((p) => p.v / 2.0, "#5ba4e6");      // скорость
+  plot((p) => p.a / 10.0, "#42c77a");     // ускорение
+  plot((p) => p.i / 30.0 - 0.5, "#ffb02e"); // ток
+}
+
 // ---------- Главный цикл ----------
 let lastTs = performance.now(), wasMoving = false, prevDisplayFloor = sim.displayFloor();
 function frame(ts) {
-  const dtAll = Math.min((ts - lastTs) / 1000, 0.05);
+  const dtAll = Math.min((ts - lastTs) / 1000, 0.05) * timeScale;
   lastTs = ts;
   let rest = dtAll;
   const posBefore = sim.carPosM;
   while (rest > 0) { const step = Math.min(rest, 0.01); sim.tick(step); rest -= step; }
   tickNeighbours(dtAll);
   shakeImpulse = Math.max(0, shakeImpulse - dtAll * 2.2);
+  if (dtAll > 0) {
+    scopeData.push({ v: sim.carVelMps, a: sim.carAccelMps2, i: sim.motorCurrentA });
+    if (scopeData.length > 180) scopeData.shift();
+  }
 
   if (location === "cabin") {
     rideDistanceInside += Math.abs(sim.carPosM - posBefore);
@@ -1049,6 +1166,7 @@ function frame(ts) {
   }
 
   draw();
+  drawScope();
   updateUI();
   requestAnimationFrame(frame);
 }
