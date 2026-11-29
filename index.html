@@ -20,6 +20,14 @@
     </div>
     <div class="topactions">
       <label class="chk"><input type="checkbox" id="chkNeighbours"> Жители вызывают лифт</label>
+      <div class="timebar" aria-label="Скорость времени">
+        <button id="tPause" class="ghost">⏸</button>
+        <button id="t01" class="ghost">0.1×</button>
+        <button id="t025" class="ghost">0.25×</button>
+        <button id="t1" class="ghost on">1×</button>
+        <button id="t2" class="ghost">2×</button>
+      </div>
+      <button id="btnEmergency" class="warning">🚨 Аварийный вызов</button>
       <button id="btnMute" class="ghost">🔊 Звук</button>
       <button id="btnReset" class="ghost">↺ Сброс дня</button>
     </div>
@@ -35,6 +43,12 @@
     </section>
 
     <aside class="panel">
+      <section class="card" id="panelEmergency" style="display:none">
+        <h3>🚨 Аварийная заявка диспетчера</h3>
+        <p id="emergText" class="small"></p>
+        <p id="emergMeta" class="small dim"></p>
+      </section>
+
       <section class="card location">
         <h2 id="locTitle">Площадка 1-го этажа</h2>
         <p id="locDesc"></p>
@@ -110,6 +124,13 @@
           <button id="cabPowerToggle" class="toggle">Главный выкл.: ВКЛ</button>
           <button id="cabServiceToggle" class="toggle">Сервис: ВЫКЛ</button>
         </div>
+        <div class="row">
+          <button id="cabFireToggle" class="toggle">🔥 Пожарный (ПОЖ): ВЫКЛ</button>
+          <button id="cabIndepToggle" class="toggle">🔒 Независимый (НЕЗ): ВЫКЛ</button>
+        </div>
+        <div class="row">
+          <button id="cabBrakeRelease" class="holdbtn">🔧 Растормозить вручную (0 В)<br><small>удерживать</small></button>
+        </div>
         <div class="row holdrow">
           <button id="cabUp" class="holdbtn">⬆ Прогон вверх<br><small>удерживать</small></button>
           <button id="cabDown" class="holdbtn">⬇ Прогон вниз<br><small>удерживать</small></button>
@@ -170,6 +191,12 @@
         <p class="small">Первое правило приямка — нажми СТОП. Здесь буфера кабины и противовеса и натяжное устройство ограничителя скорости.</p>
       </section>
 
+      <section class="card">
+        <h3>📈 Осциллограф (телеметрия)</h3>
+        <canvas id="scope" width="320" height="115" aria-label="График скорости, ускорения и тока"></canvas>
+        <p class="small dim">Синий: скорость (м/с) · Жёлтый: ток (А) · Зелёный: ускорение (м/с²)</p>
+      </section>
+
       <section class="card instruments">
         <h3>🧰 Приборы механика</h3>
         <dl>
@@ -191,6 +218,8 @@
           <div><dt>Ловители</dt><dd id="mCatchers">на месте</dd></div>
           <div><dt>Концевые / контакт ДК</dt><dd id="mLimits">в норме</dd></div>
           <div><dt>Ошибок станции</dt><dd id="mFaultsLog">0</dd></div>
+          <div><dt>Ток двигателя / перевес</dt><dd id="mCurrent">0.0 А</dd></div>
+          <div><dt>Аварийных заявок</dt><dd id="mEmergSolved">0</dd></div>
         </dl>
       </section>
 

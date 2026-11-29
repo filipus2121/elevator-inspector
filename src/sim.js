@@ -101,6 +101,15 @@ export class ElevatorSim {
     this.faults = [];               // журнал ошибок станции {t, code, text}
     this.faultCount = 0;
 
+    // --- Режимы станции и ручная эвакуация (v0.5) ---
+    this.fireMode = false;          // Пожарный возврат (ПОЖ): сброс вызовов, срочный спуск на 1-й, двери открыты
+    this.independentMode = false;   // Независимый режим (НЕЗ): только приказы из кабины
+    this.manualBrakeRelease = false; // Ручное растормаживание (при отсутствии питания): движение от перевеса
+    this.carAccelMps2 = 0;          // текущее ускорение кабины, м/с²
+    this.motorCurrentA = 0;         // расчётный ток двигателя лебёдки, А
+    this.fireTrips = 0;
+    this.manualEvacuations = 0;
+
     this.events = [];
     this._lowLimitLogged = false;
     this._highLimitLogged = false;
@@ -139,6 +148,7 @@ export class ElevatorSim {
   effectiveMode() {
     if (!this.powerOn) return "off";
     if (this.roofInspection || this.cabinetService) return "inspection";
+    if (this.fireMode) return "fire";
     return "normal";
   }
   /** Что именно размыкает цепь безопасности (без учёта дверей кабины на стоянке). */
@@ -185,8 +195,8 @@ export class ElevatorSim {
     if (!this.validFloor(floor) || !this.powerOn) return false;
     if (dir === "up" && floor === this.maxFloor) return false;
     if (dir === "down" && floor === this.minFloor) return false;
-    if (this.specialLoadMode) {
-      this.log(`Вызов с этажа ${floor} не принят: включена «Специальная загрузка».`, "warn");
+    if (this.specialLoadMode || this.independentMode) {
+      this.log(`Вызов с этажа ${floor} не принят: включён режим ${this.independentMode ? "«Независимый»" : "«Специальная загрузка»"}.`, "warn");
       return false;
     }
     if (this._servingFloorNow(floor)) return true;
@@ -211,7 +221,8 @@ export class ElevatorSim {
   }
   /** Что станция реально обслужит автоматически с учётом «Лифтёра» и «Спецзагрузки». */
   dispatchableFloors() {
-    if (this.attendantMode || this.specialLoadMode) return [...this.carCalls];
+    if (this.fireMode) return [this.cfg.mainLandingFloor ?? this.minFloor];
+    if (this.attendantMode || this.specialLoadMode || this.independentMode) return [...this.carCalls];
     return this.requestedFloors();
   }
   clearFloorRequests(floor) {
@@ -505,11 +516,98 @@ export class ElevatorSim {
     this.log(`Сервисная панель: «Запасной» переключён в ${on ? "ВКЛ" : "ВЫКЛ"}… и ничего не произошло. Он и правда запасной.`);
   }
 
+  // ---------- Режимы станции и ручная эвакуация (v0.5) ----------
+  setFireMode(on) {
+    if (this.fireMode === on) return;
+    this.fireMode = on;
+    if (on) {
+      this.fireTrips++;
+      this.hallCalls.clear();
+      this.carCalls.clear();
+      this.levelingFloor = null;
+      this.levelingRemainingS = 0;
+      const mainFloor = this.cfg.mainLandingFloor ?? this.minFloor;
+      this.targetFloor = mainFloor;
+      this.targetIsRescue = false;
+      this.targetUseTopLeveling = false;
+      if (this.doorState === "open" || this.doorState === "opening") {
+        if (!this.atFloorExact(mainFloor)) this.doorCloseCommand();
+      }
+      this.log(`🔥 ПОЖАРНЫЙ РЕЖИМ (ПОЖ): все вызовы сброшены, кабина срочно возвращается на ${mainFloor}-й этаж!`, "alarm");
+    } else {
+      this.log("Пожарный режим снят. Станция возвращена в нормальную работу.");
+    }
+  }
+  setIndependentMode(on) {
+    if (this.independentMode === on) return;
+    this.independentMode = on;
+    if (on) {
+      this.hallCalls.clear();
+      this.log("Режим «НЕЗ» (независимый): этажные вызовы отключены, кабина работает только по приказам.");
+    } else {
+      this.log("Независимый режим «НЕЗ» выключен.");
+    }
+  }
+  setManualBrakeRelease(on) {
+    if (this.manualBrakeRelease === on) return;
+    this.manualBrakeRelease = on;
+    if (on) {
+      this.manualEvacuations++;
+      this.log("🔧 Ручное растормаживание в шкафу LCM3: тормоз отпущен! Кабина пойдёт в сторону перевеса.", "warn");
+    } else {
+      this.log("Тормоз наложен обратно.");
+    }
+  }
+  counterweightMassKg() {
+    const car = this.cfg.carMassKg ?? 1150;
+    const rated = this.cfg.ratedLoadKg ?? 1000;
+    const ratio = this.cfg.counterweightBalanceRatio ?? 0.45;
+    return car + rated * ratio;
+  }
+  _tickManualBrakeRelease(dt) {
+    if (this.ropeBroken || this.catchersEngaged || this.crashed) {
+      this.carVelMps = 0;
+      return;
+    }
+    const carTotal = (this.cfg.carMassKg ?? 1150) + this.loadKg;
+    const cw = this.counterweightMassKg();
+    // Положительная разница: кабина тяжелее -> едет вниз (-). Противовес тяжелее -> вверх (+).
+    const diffKg = cw - carTotal;
+    const maxV = 0.28; // медленная эвакуационная скорость от перевеса
+    const targetV = Math.abs(diffKg) < 25 ? 0 : clamp((diffKg / 500) * maxV, -maxV, maxV);
+    this.carVelMps = approach(this.carVelMps, targetV, 0.35 * dt);
+    const lowLimit = this.cfg.bufferFloorM ?? -0.30;
+    const highLimit = this.topPosM + 0.30;
+    this.carPosM = clamp(this.carPosM + this.carVelMps * dt, lowLimit, highLimit);
+    if (this.carPosM <= lowLimit || this.carPosM >= highLimit) this.carVelMps = 0;
+  }
+  _tickFire(dt) {
+    const mainFloor = this.cfg.mainLandingFloor ?? this.minFloor;
+    if (!this.powerOn || !this.safetyOk || this.ropeBroken || this.catchersEngaged || this.crashed) {
+      this._brake(dt, this.cfg.emergencyDecelMps2);
+      return;
+    }
+    if (this.atFloorExact(mainFloor) && this.stopped) {
+      this.targetFloor = null;
+      if (this.doorState === "closed" || this.doorState === "closing") this.doorOpenCommand();
+      return;
+    }
+    if (!this.doorsFullyClosed) {
+      if (this.doorState === "open" || this.doorState === "opening") this.doorCloseCommand();
+      return;
+    }
+    this.targetFloor = mainFloor;
+    this.targetIsRescue = false;
+    this.targetUseTopLeveling = false;
+    this._moveTowardTarget(dt);
+  }
+
   // ---------- Главный шаг ----------
   tick(dt) {
     if (dt <= 0) return;
     this.time += dt;
     const prevPos = this.carPosM;
+    const prevVel = this.carVelMps;
     const wasMoving = !this.stopped;
 
     this._tickManualDoor(dt);
@@ -520,8 +618,20 @@ export class ElevatorSim {
     } else {
       const mode = this.effectiveMode();
       if (mode === "inspection") this._tickInspection(dt);
+      else if (mode === "fire") this._tickFire(dt);
       else if (mode === "normal") this._tickNormal(dt);
+      else if (mode === "off" && this.manualBrakeRelease) this._tickManualBrakeRelease(dt);
       else this._brake(dt, this.cfg.emergencyDecelMps2); // без питания — только тормоз
+    }
+
+    this.carAccelMps2 = dt > 0 ? (this.carVelMps - prevVel) / dt : 0;
+    if (!this.powerOn || this.stopped) {
+      this.motorCurrentA = 0;
+    } else {
+      const ratedA = this.cfg.ratedMotorCurrentA ?? 18;
+      const imbalance = Math.abs(((this.cfg.carMassKg ?? 1150) + this.loadKg) - this.counterweightMassKg()) / (this.cfg.ratedLoadKg ?? 1000);
+      const accelFactor = Math.abs(this.carAccelMps2) / (this.cfg.accelerationMps2 || 0.7);
+      this.motorCurrentA = clamp(ratedA * (0.35 + 0.45 * imbalance + 0.35 * accelFactor), 1.5, ratedA * 1.6);
     }
 
     // Фирменный характер: стук при подъёме именно с 1-го этажа
@@ -688,8 +798,8 @@ export class ElevatorSim {
         if (f !== null) this.alightPassengers(f); // пассажиры выходят при полном открытии
       }
     } else if (this.doorState === "open") {
-      // Перегруз держит двери открытыми, пока не снимут вес.
-      if (!this.doorManualHold && this.powerOn && !this.doorHoldMode && !this.attendantMode && !this.overload) {
+      // Перегруз, пожарный возврат, удержание или лифтёр держат двери открытыми
+      if (!this.doorManualHold && this.powerOn && !this.doorHoldMode && !this.attendantMode && !this.overload && !this.fireMode) {
         this.doorTimerS -= dt;
         if (this.doorTimerS <= 0) this.doorCloseCommand();
       }
